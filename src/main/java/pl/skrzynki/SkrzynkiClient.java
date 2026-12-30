@@ -8,12 +8,16 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.Random;
+
 public class SkrzynkiClient implements ClientModInitializer {
-    private static final int TICKS_PER_REWARD = 20 * 60; // 1 minuta
-    private static final int POINTS_PER_REWARD = 10;
+    private static final int TICKS_PER_REWARD = 20 * 60 * 5; // 5 minut
+    private static final int MAX_REWARD = 10;           // losowo od 1 do 10
+    private static final Random RANDOM = new Random();
 
     @Override
     public void onInitializeClient() {
@@ -29,7 +33,11 @@ public class SkrzynkiClient implements ClientModInitializer {
             Data data = Data.INSTANCE;
             if (++data.ticks >= TICKS_PER_REWARD) {
                 data.ticks = 0;
-                data.points += POINTS_PER_REWARD;
+                int reward = 1 + RANDOM.nextInt(MAX_REWARD);
+                data.points += reward;
+                if (client.player != null) {
+                    client.player.displayClientMessage(Component.literal("Skrzynki: +" + reward + " pkt"), true);
+                }
                 data.save();
             }
         });
