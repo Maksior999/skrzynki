@@ -45,16 +45,24 @@ public class Skins {
     public static Identifier modelFor(ItemStack stack) {
         if (stack == null || stack.isEmpty() || !Data.INSTANCE.showItems) return null;
         String item = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
-        String id = Data.INSTANCE.equipped.get(item);
-        if (id == null || Catalog.byId(id) == null) return null;
-        return Identifier.fromNamespaceAndPath("skrzynki", id);
+        Data.Drop drop = Data.INSTANCE.equippedOn(item);
+        if (drop == null || Catalog.byId(drop.skin) == null) return null;
+        return Identifier.fromNamespaceAndPath("skrzynki", drop.modelId());
     }
 
     /** Ikona skina do GUI */
     public static ItemStack icon(Catalog.Skin skin) {
+        return icon(skin, skin.id() + "_p0_w0");
+    }
+
+    public static ItemStack icon(Data.Drop drop) {
+        return icon(Catalog.byId(drop.skin), drop.modelId());
+    }
+
+    private static ItemStack icon(Catalog.Skin skin, String model) {
         Item item = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(skin.item()));
         ItemStack stack = new ItemStack(item);
-        stack.set(DataComponents.ITEM_MODEL, Identifier.fromNamespaceAndPath("skrzynki", skin.id()));
+        stack.set(DataComponents.ITEM_MODEL, Identifier.fromNamespaceAndPath("skrzynki", model));
         return stack;
     }
 
@@ -63,11 +71,11 @@ public class Skins {
         if (!show || stack == null || stack.isEmpty()) return stack;
         Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
         String item = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
-        String id = Data.INSTANCE.equipped.get(item);
-        if (equippable == null || id == null || Catalog.byId(id) == null) return stack;
+        Data.Drop drop = Data.INSTANCE.equippedOn(item);
+        if (equippable == null || drop == null || Catalog.byId(drop.skin) == null) return stack;
         ItemStack copy = stack.copy();
         copy.set(DataComponents.EQUIPPABLE, Equippable.builder(equippable.slot())
-                .setAsset(ResourceKey.create(EquipmentAssets.ROOT_ID, Identifier.fromNamespaceAndPath("skrzynki", id)))
+                .setAsset(ResourceKey.create(EquipmentAssets.ROOT_ID, Identifier.fromNamespaceAndPath("skrzynki", drop.modelId())))
                 .build());
         return copy;
     }

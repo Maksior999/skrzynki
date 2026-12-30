@@ -7,6 +7,7 @@ import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -37,8 +38,7 @@ public class CaseScreen extends Screen {
     private long start = 0;
     private boolean spinning = false;
     private int lastTick = 0;
-    private Catalog.Skin won = null;
-    private boolean wonNew = false;
+    private Data.Drop won = null;
     private int left;
     private int top;
 
@@ -91,12 +91,12 @@ public class CaseScreen extends Screen {
             }
             click(openArea(), this::open);
         } else if (tab == 1 || tab == 2) {
-            List<Catalog.Skin> list = visible();
+            List<Data.Drop> list = visible();
             int pages = Math.max(1, (list.size() + PER_PAGE - 1) / PER_PAGE);
             page = Math.min(page, pages - 1);
             for (int i = 0; i < PER_PAGE && page * PER_PAGE + i < list.size(); i++) {
-                Catalog.Skin skin = list.get(page * PER_PAGE + i);
-                click(cardArea(i), () -> toggle(skin));
+                Data.Drop drop = list.get(page * PER_PAGE + i);
+                click(cardArea(i), () -> toggle(drop));
             }
             click(prevArea(), () -> { if (page > 0) { page--; rebuildWidgets(); } });
             click(nextArea(), () -> { if (page < pages - 1) { page++; rebuildWidgets(); } });
@@ -113,23 +113,24 @@ public class CaseScreen extends Screen {
         }
     }
 
-    private List<Catalog.Skin> visible() {
-        List<Catalog.Skin> list = new ArrayList<>();
-        for (Catalog.Skin s : Catalog.SKINS) {
-            if (tab == 1 && Data.INSTANCE.owned.contains(s.id())) list.add(s);
-            if (tab == 2 && isEquipped(s)) list.add(s);
+    private List<Data.Drop> visible() {
+        List<Data.Drop> list = new ArrayList<>();
+        for (Data.Drop d : Data.INSTANCE.drops) {
+            if (Catalog.byId(d.skin) == null) continue;
+            if (tab == 1 || (tab == 2 && isEquipped(d))) list.add(d);
         }
-        list.sort((a, b) -> b.rarity() - a.rarity());
+        list.sort((a, b) -> Catalog.byId(b.skin).rarity() - Catalog.byId(a.skin).rarity());
         return list;
     }
 
-    private boolean isEquipped(Catalog.Skin s) {
-        return s.id().equals(Data.INSTANCE.equipped.get(s.item()));
+    private boolean isEquipped(Data.Drop d) {
+        return d.uid.equals(Data.INSTANCE.equipped.get(Catalog.byId(d.skin).item()));
     }
 
-    private void toggle(Catalog.Skin s) {
-        if (isEquipped(s)) Data.INSTANCE.equipped.remove(s.item());
-        else Data.INSTANCE.equipped.put(s.item(), s.id());
+    private void toggle(Data.Drop d) {
+        String item = Catalog.byId(d.skin).item();
+        if (isEquipped(d)) Data.INSTANCE.equipped.remove(item);
+        else Data.INSTANCE.equipped.put(item, d.uid);
         Data.INSTANCE.save();
         rebuildWidgets();
     }
@@ -164,9 +165,9 @@ public class CaseScreen extends Screen {
         if (spinning || data.points < COST) return;
         data.points -= COST;
         fillStrip();
-        won = strip[WIN];
         // nagroda zapisuje sie od razu, animacja tylko ja pokazuje
-        wonNew = data.owned.add(won.id());
+        won = Data.Drop.create(strip[WIN].id());
+        data.drops.add(won);
         data.save();
         start = System.currentTimeMillis();
         spinning = true;
@@ -184,11 +185,11 @@ public class CaseScreen extends Screen {
         g.drawCenteredString(font, text, a.x() + a.w() / 2, a.y() + (a.h() - 8) / 2, active ? 0xFFFFFFFF : 0xFF777777);
     }
 
-    private void bigItem(GuiGraphics g, Catalog.Skin s, int x, int y) {
+    private void bigItem(GuiGraphics g, ItemStack stack, int x, int y) {
         g.pose().pushMatrix();
         g.pose().translate(x, y);
         g.pose().scale(2.0F, 2.0F);
-        g.renderItem(Skins.icon(s), 0, 0);
+        g.renderItem(stack, 0, 0);
         g.pose().popMatrix();
     }
 
@@ -235,7 +236,7 @@ public class CaseScreen extends Screen {
             int color = Skins.COLORS[strip[i].rarity()];
             g.fillGradient(x + 1, top + 76, x + SLOT - 1, top + 124, 0x00000000, color & 0x99FFFFFF);
             g.fill(x + 1, top + 120, x + SLOT - 1, top + 124, color);
-            bigItem(g, strip[i], x + 4, top + 82);
+            bigItem(g, i == WIN && won != null ? Skins.icon(won) : Skins.icon(strip[i]), x + 4, top + 82);
         }
         g.disableScissor();
         g.fill(left + W / 2, top + 72, left + W / 2 + 1, top + 128, 0xFFFFCC33);
@@ -244,8 +245,9 @@ public class CaseScreen extends Screen {
         button(g, openArea(), "Otwórz (" + COST + " pkt)", canOpen, false, mx, my);
 
         if (won != null && !spinning) {
-            String text = (wonNew ? "Nowy skin: " : "Duplikat: ") + won.label();
-            g.drawCenteredString(font, text, left + W / 2, top + 160, Skins.COLORS[won.rarity()]);
+            Catalog.Skin s = Catalog.byId(won.skin);
+            g.drawCenteredString(font, s.label(), left + W / 2, top + 153, Skins.COLORS[s.rarity()]);
+            g.drawCenteredString(font, won.details(), left + W / 2, top + 164, 0xFFFFFFFF);
         }
 
         // zawartosc skrzynki
@@ -266,19 +268,21 @@ public class CaseScreen extends Screen {
     }
 
     private void renderCards(GuiGraphics g, int mx, int my) {
-        List<Catalog.Skin> list = visible();
+        List<Data.Drop> list = visible();
         int pages = Math.max(1, (list.size() + PER_PAGE - 1) / PER_PAGE);
-        Catalog.Skin hovered = null;
+        Data.Drop hovered = null;
         for (int i = 0; i < PER_PAGE && page * PER_PAGE + i < list.size(); i++) {
-            Catalog.Skin s = list.get(page * PER_PAGE + i);
+            Data.Drop d = list.get(page * PER_PAGE + i);
+            Catalog.Skin s = Catalog.byId(d.skin);
             Area a = cardArea(i);
             int color = Skins.COLORS[s.rarity()];
-            box(g, a, 0xFF202432, a.over(mx, my) ? 0xFFFFFFFF : isEquipped(s) ? 0xFF55DD66 : 0xFF454B63);
+            box(g, a, 0xFF202432, a.over(mx, my) ? 0xFFFFFFFF : isEquipped(d) ? 0xFF55DD66 : 0xFF454B63);
             g.fillGradient(a.x() + 1, a.y() + 20, a.x() + a.w() - 1, a.y() + a.h() - 1, 0x00000000, color & 0x66FFFFFF);
             g.fill(a.x() + 1, a.y() + a.h() - 4, a.x() + a.w() - 1, a.y() + a.h() - 1, color);
-            bigItem(g, s, a.x() + 22, a.y() + 6);
-            if (tab == 1 && isEquipped(s)) g.drawString(font, "✔", a.x() + 4, a.y() + 4, 0xFF55DD66);
-            if (a.over(mx, my)) hovered = s;
+            bigItem(g, Skins.icon(d), a.x() + 22, a.y() + 6);
+            g.drawString(font, Data.WEAR_SHORT[d.wearLevel()], a.x() + a.w() - 16, a.y() + 4, 0xFF9AA0B8);
+            if (tab == 1 && isEquipped(d)) g.drawString(font, "✔", a.x() + 4, a.y() + 4, 0xFF55DD66);
+            if (a.over(mx, my)) hovered = d;
         }
         if (list.isEmpty()) {
             String text = tab == 1 ? "Nie masz jeszcze skinów. Otwórz skrzynkę!" : "Nic nie masz założone.";
@@ -300,9 +304,11 @@ public class CaseScreen extends Screen {
         else g.drawCenteredString(font, (page + 1) + " / " + pages, left + W / 2, top + 212, 0xFFFFFFFF);
 
         if (hovered != null) {
-            String text = hovered.label() + " (" + Skins.RARITY_NAMES[hovered.rarity()] + ")";
-            g.fill(left + 56, top + 205, left + W - 56, top + 225, 0xFF141722);
-            g.drawCenteredString(font, text, left + W / 2, top + 212, Skins.COLORS[hovered.rarity()]);
+            Catalog.Skin s = Catalog.byId(hovered.skin);
+            String text = s.label() + " (" + Skins.RARITY_NAMES[s.rarity()] + ")";
+            g.fill(left + 54, top + 203, left + W - 54, top + 229, 0xFF141722);
+            g.drawCenteredString(font, text, left + W / 2, top + 206, Skins.COLORS[s.rarity()]);
+            g.drawCenteredString(font, hovered.details(), left + W / 2, top + 218, 0xFFFFFFFF);
         }
     }
 
