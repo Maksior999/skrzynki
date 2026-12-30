@@ -3,200 +3,319 @@ package pl.skrzynki;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundEvents;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class CaseScreen extends Screen {
     private static final int COST = 100;
-    private static final int SLOT = 32;
+    private static final int W = 420;
+    private static final int H = 232;
+    private static final int SLOT = 40;
     private static final int WIN = 40;          // pozycja wygranej na pasku
-    private static final long DURATION = 5000;  // ms
+    private static final long DURATION = 6000;  // ms
+    private static final int PER_PAGE = 15;
+    private static final String[] TABS = {"Skrzynki", "Ekwipunek", "Wyposażenie", "Ustawienia"};
+    private static final String[] SETTINGS = {"Skiny przedmiotów", "Hełm na postaci", "Klata na postaci",
+            "Spodnie na postaci", "Buty na postaci", "Punkty na ekranie"};
 
-    private static final String[] TABS = {"Skrzynki", "Ekwipunek", "Wyposażenie"};
+    /** Klikalny obszar rysowany recznie */
+    private record Area(int x, int y, int w, int h) {
+        boolean over(int mx, int my) {
+            return mx >= x && mx < x + w && my >= y && my < y + h;
+        }
+    }
 
-    private final Skins.Skin[] strip = new Skins.Skin[WIN + 8];
+    private final Catalog.Skin[] strip = new Catalog.Skin[WIN + 8];
     private int tab = 0;
+    private int crate = 0;
+    private int page = 0;
     private long start = 0;
     private boolean spinning = false;
-    private String message = "";
+    private int lastTick = 0;
+    private Catalog.Skin won = null;
+    private boolean wonNew = false;
+    private int left;
+    private int top;
 
     public CaseScreen() {
         super(Component.literal("Skrzynki"));
-        for (int i = 0; i < strip.length; i++) strip[i] = Skins.roll();
+        fillStrip();
     }
+
+    private void fillStrip() {
+        for (int i = 0; i < strip.length; i++) strip[i] = Skins.roll(crate);
+    }
+
+    // niewidzialny przycisk: rysujemy go sami w render()
+    private void click(Area a, Runnable action) {
+        addWidget(Button.builder(Component.empty(), b -> action.run()).bounds(a.x(), a.y(), a.w(), a.h()).build());
+    }
+
+    private Area tabArea(int i) { return new Area(left + 6 + i * 102, top + 6, 100, 18); }
+    private Area crateArea(int i) { return new Area(left + 12 + i * 134, top + 44, 128, 24); }
+    private Area openArea() { return new Area(left + W / 2 - 80, top + 134, 160, 20); }
+    private Area cardArea(int i) { return new Area(left + 12 + (i % 5) * 80, top + 46 + (i / 5) * 52, 76, 48); }
+    private Area prevArea() { return new Area(left + 12, top + 206, 40, 18); }
+    private Area nextArea() { return new Area(left + W - 52, top + 206, 40, 18); }
+    private Area clearArea() { return new Area(left + W / 2 - 70, top + 206, 140, 18); }
+    private Area settingArea(int i) { return new Area(left + 20, top + 46 + i * 24, 220, 20); }
 
     @Override
     protected void init() {
+        left = (width - W) / 2;
+        top = (height - H) / 2;
         for (int i = 0; i < TABS.length; i++) {
             int index = i;
-            Button button = Button.builder(Component.literal(TABS[i]), b -> {
+            click(tabArea(i), () -> {
+                if (spinning) return;
                 tab = index;
+                page = 0;
                 rebuildWidgets();
-            }).bounds(width / 2 - 151 + i * 101, 8, 100, 20).build();
-            button.active = tab != i && !spinning;
-            addRenderableWidget(button);
+            });
         }
-
-        if (tab == 0) initCases();
-        else if (tab == 1) initInventory();
-        else initEquipment();
-    }
-
-    private void initCases() {
-        Button openButton = Button.builder(Component.literal("Otwórz skrzynkę (" + COST + " pkt)"), b -> open())
-                .bounds(width / 2 - 80, 116, 160, 20).build();
-        openButton.active = !spinning && Data.INSTANCE.points >= COST;
-        addRenderableWidget(openButton);
-    }
-
-    // ekwipunek: kolumna = typ, wiersz = rzadkość
-    private void initInventory() {
-        for (int t = 0; t < Skins.TYPES.length; t++) {
-            for (int r = 0; r < Skins.RARITIES.length; r++) {
-                Skins.Skin skin = new Skins.Skin(t, r);
-                if (!Data.INSTANCE.owned.contains(skin.id())) continue;
-                String text = (isEquipped(skin) ? "> " : "") + Skins.SKIN_NAMES[r];
-                addRenderableWidget(Button.builder(Component.literal("    " + text), b -> {
-                    if (isEquipped(skin)) Data.INSTANCE.equipped.remove(Skins.TYPES[skin.type()]);
-                    else Data.INSTANCE.equipped.put(Skins.TYPES[skin.type()], Skins.RARITIES[skin.rarity()]);
-                    Data.INSTANCE.save();
-                    rebuildWidgets();
-                }).bounds(cellX(t), cellY(r), 86, 20).build());
+        if (tab == 0) {
+            for (int i = 0; i < Catalog.CRATES.length; i++) {
+                int index = i;
+                click(crateArea(i), () -> {
+                    if (spinning) return;
+                    crate = index;
+                    start = 0;
+                    won = null;
+                    fillStrip();
+                });
+            }
+            click(openArea(), this::open);
+        } else if (tab == 1 || tab == 2) {
+            List<Catalog.Skin> list = visible();
+            int pages = Math.max(1, (list.size() + PER_PAGE - 1) / PER_PAGE);
+            page = Math.min(page, pages - 1);
+            for (int i = 0; i < PER_PAGE && page * PER_PAGE + i < list.size(); i++) {
+                Catalog.Skin skin = list.get(page * PER_PAGE + i);
+                click(cardArea(i), () -> toggle(skin));
+            }
+            click(prevArea(), () -> { if (page > 0) { page--; rebuildWidgets(); } });
+            click(nextArea(), () -> { if (page < pages - 1) { page++; rebuildWidgets(); } });
+            if (tab == 2) click(clearArea(), () -> {
+                Data.INSTANCE.equipped.clear();
+                Data.INSTANCE.save();
+                rebuildWidgets();
+            });
+        } else {
+            for (int i = 0; i < SETTINGS.length; i++) {
+                int index = i;
+                click(settingArea(i), () -> flip(index));
             }
         }
     }
 
-    // wyposażenie: kliknięcie przełącza na następny posiadany skin
-    private void initEquipment() {
-        for (int t = 0; t < Skins.TYPES.length; t++) {
-            int type = t;
-            int rarity = equippedRarity(t);
-            String text = Skins.TYPE_NAMES[t] + ": " + (rarity < 0 ? "brak" : Skins.SKIN_NAMES[rarity]);
-            addRenderableWidget(Button.builder(Component.literal(text), b -> next(type))
-                    .bounds(width / 2 - 75, slotY(t), 150, 20).build());
+    private List<Catalog.Skin> visible() {
+        List<Catalog.Skin> list = new ArrayList<>();
+        for (Catalog.Skin s : Catalog.SKINS) {
+            if (tab == 1 && Data.INSTANCE.owned.contains(s.id())) list.add(s);
+            if (tab == 2 && isEquipped(s)) list.add(s);
         }
-        addRenderableWidget(Button.builder(Component.literal("Zdejmij wszystko"), b -> {
-            Data.INSTANCE.equipped.clear();
-            Data.INSTANCE.save();
-            rebuildWidgets();
-        }).bounds(width / 2 - 75, slotY(Skins.TYPES.length) + 6, 150, 20).build());
+        list.sort((a, b) -> b.rarity() - a.rarity());
+        return list;
     }
 
-    private int cellX(int type) {
-        return width / 2 - 219 + type * 88;
+    private boolean isEquipped(Catalog.Skin s) {
+        return s.id().equals(Data.INSTANCE.equipped.get(s.item()));
     }
 
-    private int cellY(int rarity) {
-        return 62 + rarity * 22;
-    }
-
-    private int slotY(int type) {
-        return 44 + type * 24;
-    }
-
-    private boolean isEquipped(Skins.Skin skin) {
-        return Skins.RARITIES[skin.rarity()].equals(Data.INSTANCE.equipped.get(Skins.TYPES[skin.type()]));
-    }
-
-    private int equippedRarity(int type) {
-        String name = Data.INSTANCE.equipped.get(Skins.TYPES[type]);
-        for (int r = 0; r < Skins.RARITIES.length; r++) {
-            if (Skins.RARITIES[r].equals(name)) return r;
-        }
-        return -1;
-    }
-
-    private void next(int type) {
-        List<Integer> options = new ArrayList<>();
-        options.add(-1); // brak
-        for (int r = 0; r < Skins.RARITIES.length; r++) {
-            if (Data.INSTANCE.owned.contains(new Skins.Skin(type, r).id())) options.add(r);
-        }
-        int rarity = options.get((options.indexOf(equippedRarity(type)) + 1) % options.size());
-        if (rarity < 0) Data.INSTANCE.equipped.remove(Skins.TYPES[type]);
-        else Data.INSTANCE.equipped.put(Skins.TYPES[type], Skins.RARITIES[rarity]);
+    private void toggle(Catalog.Skin s) {
+        if (isEquipped(s)) Data.INSTANCE.equipped.remove(s.item());
+        else Data.INSTANCE.equipped.put(s.item(), s.id());
         Data.INSTANCE.save();
         rebuildWidgets();
+    }
+
+    private boolean setting(int i) {
+        Data d = Data.INSTANCE;
+        return switch (i) {
+            case 0 -> d.showItems;
+            case 1 -> d.showHelmet;
+            case 2 -> d.showChestplate;
+            case 3 -> d.showLeggings;
+            case 4 -> d.showBoots;
+            default -> d.showHud;
+        };
+    }
+
+    private void flip(int i) {
+        Data d = Data.INSTANCE;
+        switch (i) {
+            case 0 -> d.showItems = !d.showItems;
+            case 1 -> d.showHelmet = !d.showHelmet;
+            case 2 -> d.showChestplate = !d.showChestplate;
+            case 3 -> d.showLeggings = !d.showLeggings;
+            case 4 -> d.showBoots = !d.showBoots;
+            default -> d.showHud = !d.showHud;
+        }
+        d.save();
     }
 
     private void open() {
         Data data = Data.INSTANCE;
         if (spinning || data.points < COST) return;
         data.points -= COST;
-        for (int i = 0; i < strip.length; i++) strip[i] = Skins.roll();
-        // nagroda zapisuje się od razu, animacja tylko ją pokazuje
-        boolean isNew = data.owned.add(strip[WIN].id());
+        fillStrip();
+        won = strip[WIN];
+        // nagroda zapisuje sie od razu, animacja tylko ja pokazuje
+        wonNew = data.owned.add(won.id());
         data.save();
-        message = (isNew ? "Nowy skin: " : "Duplikat: ") + strip[WIN].label();
         start = System.currentTimeMillis();
         spinning = true;
-        rebuildWidgets();
+        lastTick = 0;
+    }
+
+    private void box(GuiGraphics g, Area a, int fill, int border) {
+        g.fill(a.x(), a.y(), a.x() + a.w(), a.y() + a.h(), border);
+        g.fill(a.x() + 1, a.y() + 1, a.x() + a.w() - 1, a.y() + a.h() - 1, fill);
+    }
+
+    private void button(GuiGraphics g, Area a, String text, boolean active, boolean selected, int mx, int my) {
+        boolean hover = active && a.over(mx, my);
+        box(g, a, selected ? 0xFF3A4260 : hover ? 0xFF2E3348 : 0xFF202432, selected || hover ? 0xFFFFCC33 : 0xFF454B63);
+        g.drawCenteredString(font, text, a.x() + a.w() / 2, a.y() + (a.h() - 8) / 2, active ? 0xFFFFFFFF : 0xFF777777);
+    }
+
+    private void bigItem(GuiGraphics g, Catalog.Skin s, int x, int y) {
+        g.pose().pushMatrix();
+        g.pose().translate(x, y);
+        g.pose().scale(2.0F, 2.0F);
+        g.renderItem(Skins.icon(s), 0, 0);
+        g.pose().popMatrix();
     }
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    public void render(GuiGraphics g, int mx, int my, float delta) {
+        super.render(g, mx, my, delta);
+        box(g, new Area(left, top, W, H), 0xF0141722, 0xFF454B63);
+        for (int i = 0; i < TABS.length; i++) button(g, tabArea(i), TABS[i], true, tab == i, mx, my);
+        g.drawCenteredString(font, "Punkty: " + Data.INSTANCE.points, left + W / 2, top + 30, 0xFFFFCC33);
+
+        if (tab == 0) renderCases(g, mx, my);
+        else if (tab == 1 || tab == 2) renderCards(g, mx, my);
+        else renderSettings(g, mx, my);
+    }
+
+    private void renderCases(GuiGraphics g, int mx, int my) {
         float t = start == 0 ? 0 : Math.min(1f, (System.currentTimeMillis() - start) / (float) DURATION);
-        if (spinning && t >= 1f) {
-            spinning = false;
-            rebuildWidgets();
-        }
-
-        super.render(graphics, mouseX, mouseY, delta);
-        graphics.drawCenteredString(font, "Punkty: " + Data.INSTANCE.points, width / 2, 32, 0xFFFFCC33);
-
-        if (tab == 0) renderCases(graphics, t);
-        else if (tab == 1) renderInventory(graphics);
-        else renderEquipment(graphics);
-    }
-
-    private void renderCases(GuiGraphics graphics, float t) {
         float eased = 1 - (float) Math.pow(1 - t, 4);
-        float offset = start == 0 ? 3 * SLOT : eased * WIN * SLOT;
+        float offset = start == 0 ? 4 * SLOT : eased * WIN * SLOT;
 
-        int left = width / 2 - 112;
-        int right = width / 2 + 112;
-        graphics.fill(left, 52, right, 90, 0xC0000000);
-        graphics.enableScissor(left, 52, right, 90);
-        for (int i = 0; i < strip.length; i++) {
-            int x = Math.round(width / 2f - SLOT / 2f + i * SLOT - offset);
-            if (x > right || x + SLOT < left) continue;
-            graphics.fill(x + 1, 84, x + SLOT - 1, 89, Skins.COLORS[strip[i].rarity()]);
-            graphics.renderItem(Skins.icon(strip[i]), x + 8, 60);
-        }
-        graphics.disableScissor();
-        graphics.fill(width / 2, 50, width / 2 + 1, 92, 0xFFFFFFFF);
-
-        if (start != 0 && !spinning) {
-            graphics.drawCenteredString(font, message, width / 2, 100, Skins.COLORS[strip[WIN].rarity()]);
-        }
-    }
-
-    private void renderInventory(GuiGraphics graphics) {
-        if (Data.INSTANCE.owned.isEmpty()) {
-            graphics.drawCenteredString(font, "Nie masz jeszcze skinów. Otwórz skrzynkę!", width / 2, 80, 0xFFAAAAAA);
-            return;
-        }
-        for (int t = 0; t < Skins.TYPES.length; t++) {
-            graphics.drawCenteredString(font, Skins.TYPE_NAMES[t], cellX(t) + 43, 48, 0xFFFFFFFF);
-            for (int r = 0; r < Skins.RARITIES.length; r++) {
-                Skins.Skin skin = new Skins.Skin(t, r);
-                if (!Data.INSTANCE.owned.contains(skin.id())) continue;
-                graphics.renderItem(Skins.icon(skin), cellX(t) + 4, cellY(r) + 2);
-                graphics.fill(cellX(t), cellY(r), cellX(t) + 3, cellY(r) + 20, Skins.COLORS[r]);
+        if (spinning) {
+            int now = (int) ((offset + SLOT / 2f) / SLOT);
+            if (now != lastTick) {
+                lastTick = now;
+                minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.6F));
+            }
+            if (t >= 1f) {
+                spinning = false;
+                minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.PLAYER_LEVELUP, 1.0F));
             }
         }
+
+        for (int i = 0; i < Catalog.CRATES.length; i++) {
+            button(g, crateArea(i), Catalog.CRATES[i], !spinning, crate == i, mx, my);
+        }
+
+        int x0 = left + 12;
+        int x1 = left + W - 12;
+        g.fill(x0, top + 74, x1, top + 126, 0xFF0A0C12);
+        g.enableScissor(x0, top + 74, x1, top + 126);
+        for (int i = 0; i < strip.length; i++) {
+            int x = Math.round(left + W / 2f - SLOT / 2f + i * SLOT - offset);
+            if (x > x1 || x + SLOT < x0) continue;
+            int color = Skins.COLORS[strip[i].rarity()];
+            g.fillGradient(x + 1, top + 76, x + SLOT - 1, top + 124, 0x00000000, color & 0x99FFFFFF);
+            g.fill(x + 1, top + 120, x + SLOT - 1, top + 124, color);
+            bigItem(g, strip[i], x + 4, top + 82);
+        }
+        g.disableScissor();
+        g.fill(left + W / 2, top + 72, left + W / 2 + 1, top + 128, 0xFFFFCC33);
+
+        boolean canOpen = !spinning && Data.INSTANCE.points >= COST;
+        button(g, openArea(), "Otwórz (" + COST + " pkt)", canOpen, false, mx, my);
+
+        if (won != null && !spinning) {
+            String text = (wonNew ? "Nowy skin: " : "Duplikat: ") + won.label();
+            g.drawCenteredString(font, text, left + W / 2, top + 160, Skins.COLORS[won.rarity()]);
+        }
+
+        // zawartosc skrzynki
+        g.drawCenteredString(font, "Zawartość skrzynki", left + W / 2, top + 176, 0xFF9AA0B8);
+        List<Catalog.Skin> list = Skins.inCrate(crate);
+        Catalog.Skin hovered = null;
+        for (int i = 0; i < list.size(); i++) {
+            Catalog.Skin s = list.get(i);
+            Area a = new Area(left + 18 + i * 24, top + 190, 22, 24);
+            box(g, a, 0xFF202432, a.over(mx, my) ? 0xFFFFFFFF : 0xFF454B63);
+            g.renderItem(Skins.icon(s), a.x() + 3, a.y() + 2);
+            g.fill(a.x() + 1, a.y() + 20, a.x() + 21, a.y() + 23, Skins.COLORS[s.rarity()]);
+            if (a.over(mx, my)) hovered = s;
+        }
+        if (hovered != null) {
+            g.drawCenteredString(font, hovered.label(), left + W / 2, top + 219, Skins.COLORS[hovered.rarity()]);
+        }
     }
 
-    private void renderEquipment(GuiGraphics graphics) {
-        for (int t = 0; t < Skins.TYPES.length; t++) {
-            int rarity = equippedRarity(t);
-            int x = width / 2 - 99;
-            int y = slotY(t);
-            graphics.fill(x, y, x + 20, y + 20, rarity < 0 ? 0xC0000000 : Skins.COLORS[rarity]);
-            graphics.fill(x + 1, y + 1, x + 19, y + 19, 0xFF202020);
-            if (rarity >= 0) graphics.renderItem(Skins.icon(new Skins.Skin(t, rarity)), x + 2, y + 2);
+    private void renderCards(GuiGraphics g, int mx, int my) {
+        List<Catalog.Skin> list = visible();
+        int pages = Math.max(1, (list.size() + PER_PAGE - 1) / PER_PAGE);
+        Catalog.Skin hovered = null;
+        for (int i = 0; i < PER_PAGE && page * PER_PAGE + i < list.size(); i++) {
+            Catalog.Skin s = list.get(page * PER_PAGE + i);
+            Area a = cardArea(i);
+            int color = Skins.COLORS[s.rarity()];
+            box(g, a, 0xFF202432, a.over(mx, my) ? 0xFFFFFFFF : isEquipped(s) ? 0xFF55DD66 : 0xFF454B63);
+            g.fillGradient(a.x() + 1, a.y() + 20, a.x() + a.w() - 1, a.y() + a.h() - 1, 0x00000000, color & 0x66FFFFFF);
+            g.fill(a.x() + 1, a.y() + a.h() - 4, a.x() + a.w() - 1, a.y() + a.h() - 1, color);
+            bigItem(g, s, a.x() + 22, a.y() + 6);
+            if (tab == 1 && isEquipped(s)) g.drawString(font, "✔", a.x() + 4, a.y() + 4, 0xFF55DD66);
+            if (a.over(mx, my)) hovered = s;
+        }
+        if (list.isEmpty()) {
+            String text = tab == 1 ? "Nie masz jeszcze skinów. Otwórz skrzynkę!" : "Nic nie masz założone.";
+            g.drawCenteredString(font, text, left + W / 2, top + 110, 0xFF9AA0B8);
+        }
+
+        if (tab == 2 && minecraft.player != null && hovered == null) {
+            // podglad postaci, gdy jest na niego miejsce obok panelu
+            if (left >= 74) {
+                box(g, new Area(left - 72, top + 40, 68, 120), 0xF0141722, 0xFF454B63);
+                InventoryScreen.renderEntityInInventoryFollowsMouse(
+                        g, left - 70, top + 42, left - 6, top + 158, 48, 0.0625F, mx, my, minecraft.player);
+            }
+        }
+
+        button(g, prevArea(), "<", page > 0, false, mx, my);
+        button(g, nextArea(), ">", page < pages - 1, false, mx, my);
+        if (tab == 2) button(g, clearArea(), "Zdejmij wszystko", true, false, mx, my);
+        else g.drawCenteredString(font, (page + 1) + " / " + pages, left + W / 2, top + 212, 0xFFFFFFFF);
+
+        if (hovered != null) {
+            String text = hovered.label() + " (" + Skins.RARITY_NAMES[hovered.rarity()] + ")";
+            g.fill(left + 56, top + 205, left + W - 56, top + 225, 0xFF141722);
+            g.drawCenteredString(font, text, left + W / 2, top + 212, Skins.COLORS[hovered.rarity()]);
+        }
+    }
+
+    private void renderSettings(GuiGraphics g, int mx, int my) {
+        for (int i = 0; i < SETTINGS.length; i++) {
+            Area a = settingArea(i);
+            button(g, a, SETTINGS[i] + ": " + (setting(i) ? "TAK" : "NIE"), true, setting(i), mx, my);
+        }
+        g.drawString(font, "Skiny widzisz tylko Ty.", left + 20, top + 196, 0xFF9AA0B8);
+        if (minecraft.player != null) {
+            box(g, new Area(left + 270, top + 46, 130, 160), 0xFF202432, 0xFF454B63);
+            InventoryScreen.renderEntityInInventoryFollowsMouse(
+                    g, left + 272, top + 48, left + 398, top + 204, 64, 0.0625F, mx, my, minecraft.player);
         }
     }
 

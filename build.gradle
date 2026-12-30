@@ -20,3 +20,8 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = 21
 }
+
+// tekstury skinow sa spakowane w skins.zip
+processResources {
+    from(zipTree('skins.zip'))
+}

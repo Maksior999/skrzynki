@@ -36,7 +36,7 @@ public class SkrzynkiClient implements ClientModInitializer {
 
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("skrzynki", "points"), (graphics, delta) -> {
             Minecraft client = Minecraft.getInstance();
-            if (client.options.hideGui) return;
+            if (client.options.hideGui || !Data.INSTANCE.showHud) return;
             graphics.drawString(client.font, "Punkty: " + Data.INSTANCE.points, 6, 6, 0xFFFFCC33);
         });
     }

@@ -11,12 +11,20 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-/** Punkty i skiny, zapisywane w config/skrzynki.json */
+/** Punkty, skiny i ustawienia, zapisywane w config/skrzynki.json */
 public class Data {
     public int points = 0;
     public int ticks = 0;
     public Set<String> owned = new HashSet<>();
-    public Map<String, String> equipped = new HashMap<>(); // typ -> rzadkosc
+    public Map<String, String> equipped = new HashMap<>(); // przedmiot -> id skina
+
+    // ustawienia
+    public boolean showItems = true;
+    public boolean showHelmet = true;
+    public boolean showChestplate = true;
+    public boolean showLeggings = true;
+    public boolean showBoots = true;
+    public boolean showHud = true;
 
     private static final Gson GSON = new Gson();
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("skrzynki.json");
