@@ -1,0 +1,12 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "skrzynki:item/helmet",
+    "tints": [
+      {
+        "type": "minecraft:constant",
+        "value": 16763955
+      }
+    ]
+  }
+}
